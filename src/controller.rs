@@ -10,23 +10,11 @@ pub struct Controller<'sandy> {
 
 impl<'sandy> Controller<'sandy> {
     pub fn wake_cell(&mut self, x: i32, y: i32) {
-        if !self.world.outof_bounds(x, y) {
-            let i = self.world.get_idx(x, y);
-            self.world.cells[i].wake();
-        }
+        self.world.wake_cell(x, y);
     }
 
     pub fn wake_cells(&mut self, x: i32, y: i32) {
-        self.wake_cell(x - 1, y);
-        self.wake_cell(x + 1, y);
-        self.wake_cell(x, y - 1);
-        self.wake_cell(x, y + 1);
-
-        // diagonal
-        // self.wake_cell(x - 1, y - 1);
-        // self.wake_cell(x + 1, y + 1);
-        // self.wake_cell(x + 1, y - 1);
-        // self.wake_cell(x - 1, y + 1);
+        self.world.wake_neighbors(x, y);
     }
 
     pub fn sleep_cell(&mut self) {
@@ -45,17 +33,7 @@ impl<'sandy> Controller<'sandy> {
 
     pub fn set_rel_cell(&mut self, cell: Cell, delta_x: i32, delta_y: i32) {
         let (x, y) = (self.x + delta_x, self.y + delta_y);
-
-        if self.world.outof_bounds(x, y) {
-            return;
-        }
-
-        let i = self.world.get_idx(x, y);
-        self.world.cells[i] = cell;
-        self.world.cells[i].tick = self.world.tick;
-        // self.world.cells[i].has_moved = true;
-
-        self.wake_cells(x, y);
+        self.world.set_material_cell(x, y, cell);
     }
 
     pub fn swap_rel_cells(&mut self, delta_x: i32, delta_y: i32) {

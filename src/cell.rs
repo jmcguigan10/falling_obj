@@ -1,4 +1,4 @@
-use crate::behaviors::{falling_solid_step, gas_step, liquid_step, rigid_solid_step, solid_step};
+use crate::behaviors::{falling_solid_step, gas_step, liquid_step, solid_step};
 use crate::cell_properties::StateofMatter;
 use crate::constants::{SCALE, SSCALE};
 use crate::controller::Controller;
@@ -52,7 +52,7 @@ impl Cell {
                 StateofMatter::FallingSolid => falling_solid_step(*self, ctrl),
                 StateofMatter::Liquid => liquid_step(*self, ctrl),
                 StateofMatter::Static => false,
-                StateofMatter::RigidSolid => rigid_solid_step(*self, ctrl),
+                StateofMatter::RigidSolid => solid_step(*self, ctrl),
             },
         };
     }

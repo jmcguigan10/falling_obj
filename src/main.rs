@@ -4,9 +4,10 @@ pub mod cell_properties;
 pub mod constants;
 pub mod controller;
 pub mod random_utils;
+pub mod rigid_body;
 pub mod world;
 
-use cell::{Cell, CellState};
+use cell::CellState;
 use constants::SCALE;
 use macroquad::prelude::{
     Color, Conf, KeyCode, MouseButton, WHITE, draw_rectangle, draw_text, is_key_pressed,
@@ -25,33 +26,6 @@ fn window_conf() -> Conf {
     }
 }
 
-fn make_cell(state: CellState, world_tick: bool) -> Cell {
-    Cell {
-        tick: !world_tick,
-        active: true,
-        ..Cell::default(state)
-    }
-}
-
-fn is_border_cell(world: &World, x: i32, y: i32) -> bool {
-    x <= 0 || x >= world.width - 1 || y <= 0 || y >= world.height - 1
-}
-
-fn reset_world(world: &mut World) {
-    for y in 0..world.height {
-        for x in 0..world.width {
-            let state = if is_border_cell(world, x, y) {
-                CellState::BedRock
-            } else {
-                CellState::Air
-            };
-
-            let idx = world.get_idx(x, y);
-            world.cells[idx] = make_cell(state, world.tick);
-        }
-    }
-}
-
 fn paint_at(world: &mut World, x: i32, y: i32, radius: i32, state: CellState) {
     for dy in -radius..=radius {
         for dx in -radius..=radius {
@@ -66,12 +40,7 @@ fn paint_at(world: &mut World, x: i32, y: i32, radius: i32, state: CellState) {
                 continue;
             }
 
-            if is_border_cell(world, px, py) {
-                continue;
-            }
-
-            let idx = world.get_idx(px, py);
-            world.cells[idx] = make_cell(state, world.tick);
+            world.paint_state(px, py, state);
         }
     }
 }
@@ -108,8 +77,6 @@ async fn main() {
     let mut paused = false;
     let mut brush_radius = 3;
 
-    reset_world(&mut world);
-
     loop {
         if is_key_pressed(KeyCode::Key1) {
             selected = CellState::Water;
@@ -127,7 +94,7 @@ async fn main() {
             paused = !paused;
         }
         if is_key_pressed(KeyCode::C) {
-            reset_world(&mut world);
+            world.reset();
         }
 
         let (_, wheel_y) = mouse_wheel();
