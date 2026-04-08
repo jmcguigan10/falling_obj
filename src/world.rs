@@ -14,9 +14,14 @@ use crate::controller::Controller;
 use crate::random_utils::{inertial_res_check, random_dir};
 use crate::rigid_body::RigidBody;
 
+enum BodyMotion {
+    Translate(i32, i32),
+    Rotate { pivot: (i32, i32), clockwise: bool },
+}
+
 struct BodyProposal {
     body_id: u32,
-    delta: (i32, i32),
+    motion: BodyMotion,
     targets: Vec<(i32, i32)>,
 }
 
@@ -354,70 +359,206 @@ impl World {
         }
     }
 
-    fn can_move_body(&self, body: &RigidBody, delta_x: i32, delta_y: i32) -> bool {
-        let body_positions = body.cells.iter().copied().collect::<HashSet<_>>();
-
-        body.cells.iter().all(|&(x, y)| {
-            let target = (x + delta_x, y + delta_y);
-            if self.outof_bounds(target.0, target.1) {
+    fn can_place_body(
+        &self,
+        body_id: u32,
+        current_positions: &HashSet<(i32, i32)>,
+        targets: &[(i32, i32)],
+    ) -> bool {
+        targets.iter().all(|&(x, y)| {
+            if self.outof_bounds(x, y) {
                 return false;
             }
 
-            if body_positions.contains(&target) {
+            if current_positions.contains(&(x, y)) {
                 return true;
             }
 
-            if let Some(other_body_id) = self.body_id_at(target.0, target.1) {
-                if other_body_id != body.id {
+            if let Some(other_body_id) = self.body_id_at(x, y) {
+                if other_body_id != body_id {
                     return false;
                 }
             }
 
-            let target_cell = self.get_material_cell(target.0, target.1);
+            let target_cell = self.get_material_cell(x, y);
             target_cell.is_gas() || target_cell.is_liquid()
         })
     }
 
-    fn propose_body_move(&self, body: &RigidBody) -> Option<(i32, i32)> {
-        if self.can_move_body(body, 0, 1) {
-            return Some((0, 1));
+    fn body_supports(&self, body: &RigidBody) -> Vec<(i32, i32)> {
+        let body_positions = body.cells.iter().copied().collect::<HashSet<_>>();
+        let mut supports = body
+            .cells
+            .iter()
+            .copied()
+            .filter(|&(x, y)| {
+                let below = (x, y + 1);
+                if body_positions.contains(&below) {
+                    return false;
+                }
+
+                if let Some(other_body_id) = self.body_id_at(below.0, below.1) {
+                    return other_body_id != body.id;
+                }
+
+                self.get_material_cell(below.0, below.1).is_solid()
+            })
+            .collect::<Vec<_>>();
+        supports.sort_unstable();
+        supports
+    }
+
+    fn center_of_mass_x(body: &RigidBody) -> f32 {
+        let total = body.cells.iter().map(|(x, _)| *x as f32).sum::<f32>();
+        total / body.cells.len() as f32
+    }
+
+    fn rotated_targets(
+        &self,
+        body: &RigidBody,
+        pivot: (i32, i32),
+        clockwise: bool,
+    ) -> Option<Vec<(i32, i32)>> {
+        let current_positions = body.cells.iter().copied().collect::<HashSet<_>>();
+        let targets = body
+            .cells
+            .iter()
+            .map(|&(x, y)| {
+                let rel_x = x - pivot.0;
+                let rel_y = y - pivot.1;
+                if clockwise {
+                    (pivot.0 - rel_y, pivot.1 + rel_x)
+                } else {
+                    (pivot.0 + rel_y, pivot.1 - rel_x)
+                }
+            })
+            .collect::<Vec<_>>();
+
+        if self.can_place_body(body.id, &current_positions, &targets) {
+            Some(targets)
+        } else {
+            None
+        }
+    }
+
+    fn rotation_proposal(&self, body: &RigidBody) -> Option<BodyProposal> {
+        let supports = self.body_supports(body);
+        if supports.is_empty() {
+            return None;
+        }
+
+        let min_support_x = supports.iter().map(|(x, _)| *x).min()?;
+        let max_support_x = supports.iter().map(|(x, _)| *x).max()?;
+        let com_x = Self::center_of_mass_x(body);
+
+        if com_x > max_support_x as f32 {
+            let pivot = supports
+                .iter()
+                .copied()
+                .filter(|(x, _)| *x == max_support_x)
+                .max_by_key(|(_, y)| *y)?;
+            let targets = self.rotated_targets(body, pivot, false)?;
+            return Some(BodyProposal {
+                body_id: body.id,
+                motion: BodyMotion::Rotate {
+                    pivot,
+                    clockwise: false,
+                },
+                targets,
+            });
+        }
+
+        if com_x < min_support_x as f32 {
+            let pivot = supports
+                .iter()
+                .copied()
+                .filter(|(x, _)| *x == min_support_x)
+                .max_by_key(|(_, y)| *y)?;
+            let targets = self.rotated_targets(body, pivot, true)?;
+            return Some(BodyProposal {
+                body_id: body.id,
+                motion: BodyMotion::Rotate {
+                    pivot,
+                    clockwise: true,
+                },
+                targets,
+            });
+        }
+
+        None
+    }
+
+    fn translation_proposal(
+        &self,
+        body: &RigidBody,
+        delta_x: i32,
+        delta_y: i32,
+    ) -> Option<BodyProposal> {
+        let current_positions = body.cells.iter().copied().collect::<HashSet<_>>();
+        let targets = body
+            .cells
+            .iter()
+            .map(|&(x, y)| (x + delta_x, y + delta_y))
+            .collect::<Vec<_>>();
+
+        if self.can_place_body(body.id, &current_positions, &targets) {
+            Some(BodyProposal {
+                body_id: body.id,
+                motion: BodyMotion::Translate(delta_x, delta_y),
+                targets,
+            })
+        } else {
+            None
+        }
+    }
+
+    fn propose_body_motion(&self, body: &RigidBody) -> Option<BodyProposal> {
+        if let Some(proposal) = self.translation_proposal(body, 0, 1) {
+            return Some(proposal);
+        }
+
+        if let Some(proposal) = self.rotation_proposal(body) {
+            return Some(proposal);
         }
 
         let stone_inertia = CellState::Stone.properties().inertial_res;
         if inertial_res_check(stone_inertia) {
             let dir = random_dir();
-            if self.can_move_body(body, dir, 1) {
-                return Some((dir, 1));
+            if let Some(proposal) = self.translation_proposal(body, dir, 1) {
+                return Some(proposal);
             }
 
-            if self.can_move_body(body, -dir, 1) {
-                return Some((-dir, 1));
+            if let Some(proposal) = self.translation_proposal(body, -dir, 1) {
+                return Some(proposal);
             }
         }
 
         None
     }
 
-    fn rigid_boundary_key((x, y): (i32, i32), delta_x: i32, delta_y: i32) -> (i32, i32) {
-        match (delta_x, delta_y) {
-            (0, 1) => (x, y),
-            (1, 1) => (x - y, y),
-            (-1, 1) => (x + y, y),
-            _ => (y, x),
+    fn rigid_motion_key(motion: &BodyMotion, (x, y): (i32, i32)) -> (i32, i32, i32, i32) {
+        match motion {
+            BodyMotion::Translate(0, 1) => (0, x, y, 0),
+            BodyMotion::Translate(1, 1) => (0, x - y, y, 0),
+            BodyMotion::Translate(-1, 1) => (0, x + y, y, 0),
+            BodyMotion::Translate(_, _) => (0, y, x, 0),
+            BodyMotion::Rotate { pivot, clockwise } => (
+                1,
+                (x - pivot.0).abs() + (y - pivot.1).abs(),
+                if *clockwise { x - pivot.0 } else { pivot.0 - x },
+                y,
+            ),
         }
     }
 
-    fn move_body(&mut self, body_id: u32, delta_x: i32, delta_y: i32) {
+    fn reposition_body(&mut self, body_id: u32, targets: &[(i32, i32)], motion: &BodyMotion) {
         let Some(body_index) = self.body_index(body_id) else {
             return;
         };
 
         let body_cells = self.rigid_bodies[body_index].cells.clone();
         let body_positions = body_cells.iter().copied().collect::<HashSet<_>>();
-        let target_positions = body_cells
-            .iter()
-            .map(|&(x, y)| (x + delta_x, y + delta_y))
-            .collect::<HashSet<_>>();
+        let target_positions = targets.iter().copied().collect::<HashSet<_>>();
         let mut vacated_positions = body_positions
             .iter()
             .copied()
@@ -430,10 +571,8 @@ impl World {
             .map(|(x, y)| ((x, y), self.get_material_cell(x, y)))
             .collect::<Vec<_>>();
 
-        vacated_positions
-            .sort_by_key(|position| Self::rigid_boundary_key(*position, delta_x, delta_y));
-        displaced_cells
-            .sort_by_key(|(position, _)| Self::rigid_boundary_key(*position, delta_x, delta_y));
+        vacated_positions.sort_by_key(|position| Self::rigid_motion_key(motion, *position));
+        displaced_cells.sort_by_key(|(position, _)| Self::rigid_motion_key(motion, *position));
 
         for (x, y) in target_positions
             .iter()
@@ -464,10 +603,8 @@ impl World {
             self.wake_neighbors(x, y);
         }
 
-        for position in &mut self.rigid_bodies[body_index].cells {
-            position.0 += delta_x;
-            position.1 += delta_y;
-        }
+        self.rigid_bodies[body_index].cells = targets.to_vec();
+        Self::normalize_body_cells(&mut self.rigid_bodies[body_index].cells);
         let moved_cells = self.rigid_bodies[body_index].cells.clone();
         self.rigid_bodies[body_index].active = true;
 
@@ -486,17 +623,7 @@ impl World {
         let proposals = self
             .rigid_bodies
             .iter()
-            .filter_map(|body| {
-                self.propose_body_move(body).map(|delta| BodyProposal {
-                    body_id: body.id,
-                    delta,
-                    targets: body
-                        .cells
-                        .iter()
-                        .map(|&(x, y)| (x + delta.0, y + delta.1))
-                        .collect(),
-                })
-            })
+            .filter_map(|body| self.propose_body_motion(body))
             .collect::<Vec<_>>();
 
         let mut collision_counts = HashMap::new();
@@ -516,7 +643,7 @@ impl World {
                 .iter()
                 .all(|target| collision_counts.get(target) == Some(&1))
         }) {
-            self.move_body(proposal.body_id, proposal.delta.0, proposal.delta.1);
+            self.reposition_body(proposal.body_id, &proposal.targets, &proposal.motion);
         }
 
         self.rebuild_body_grid();
