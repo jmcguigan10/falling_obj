@@ -197,66 +197,24 @@ impl World {
         }
     }
 
-    fn neighbor_body_ids(&self, x: i32, y: i32) -> Vec<u32> {
-        let mut ids = Vec::new();
-        let mut seen = HashSet::new();
-
-        for (dx, dy) in [(0, -1), (0, 1), (-1, 0), (1, 0)] {
-            if let Some(body_id) = self.body_id_at(x + dx, y + dy) {
-                if seen.insert(body_id) {
-                    ids.push(body_id);
-                }
-            }
-        }
-
-        ids
+    pub fn begin_stone_body(&mut self) -> u32 {
+        self.allocate_body_id()
     }
 
-    fn merge_bodies(&mut self, primary_id: u32, other_ids: &[u32], new_cell: (i32, i32)) {
-        let mut merged_cells = vec![new_cell];
-
-        if let Some(primary_index) = self.body_index(primary_id) {
-            merged_cells.extend(self.rigid_bodies[primary_index].cells.iter().copied());
-        }
-
-        for body_id in other_ids {
-            if let Some(body_index) = self.body_index(*body_id) {
-                merged_cells.extend(self.rigid_bodies[body_index].cells.iter().copied());
-            }
-        }
-
-        Self::normalize_body_cells(&mut merged_cells);
-        self.rigid_bodies
-            .retain(|body| body.id == primary_id || !other_ids.contains(&body.id));
-
-        if let Some(primary_index) = self.body_index(primary_id) {
-            self.rigid_bodies[primary_index].cells = merged_cells;
-            self.rigid_bodies[primary_index].active = true;
-        }
-    }
-
-    fn add_stone_cell(&mut self, x: i32, y: i32) {
+    pub fn add_stone_cell_to_body(&mut self, body_id: u32, x: i32, y: i32) {
         if self.body_id_at(x, y).is_some() {
             return;
         }
 
         self.clear_material_to_air(x, y);
 
-        let adjacent_ids = self.neighbor_body_ids(x, y);
-        match adjacent_ids.split_first() {
-            None => {
-                let body_id = self.allocate_body_id();
-                self.rigid_bodies
-                    .push(RigidBody::new(body_id, vec![(x, y)]));
-            }
-            Some((&primary_id, [])) => {
-                if let Some(primary_index) = self.body_index(primary_id) {
-                    self.rigid_bodies[primary_index].cells.push((x, y));
-                    Self::normalize_body_cells(&mut self.rigid_bodies[primary_index].cells);
-                    self.rigid_bodies[primary_index].active = true;
-                }
-            }
-            Some((&primary_id, others)) => self.merge_bodies(primary_id, others, (x, y)),
+        if let Some(body_index) = self.body_index(body_id) {
+            self.rigid_bodies[body_index].cells.push((x, y));
+            Self::normalize_body_cells(&mut self.rigid_bodies[body_index].cells);
+            self.rigid_bodies[body_index].active = true;
+        } else {
+            self.rigid_bodies
+                .push(RigidBody::new(body_id, vec![(x, y)]));
         }
 
         self.rebuild_body_grid();
@@ -351,7 +309,10 @@ impl World {
         }
 
         match state {
-            CellState::Stone => self.add_stone_cell(x, y),
+            CellState::Stone => {
+                let body_id = self.begin_stone_body();
+                self.add_stone_cell_to_body(body_id, x, y);
+            }
             _ => {
                 self.remove_stone_cell(x, y);
                 self.set_material_state(x, y, state);
